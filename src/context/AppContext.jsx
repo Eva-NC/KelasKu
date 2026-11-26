@@ -68,24 +68,32 @@ export function AppProvider({ children }) {
     fetchBootstrap();
   }, [fetchBootstrap]);
 
-  // Sinkronisasi Real-Time via Socket.IO (pengumpulan tugas, nilai guru, dan tugas baru)
+  // Sinkronisasi Real-Time (Socket.IO di lokal + polling ringan di Vercel Serverless)
   useEffect(() => {
-    const socket = io();
+    const isLocal = typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    let socket = null;
 
-    socket.on('submission:updated', ({ tugasId, submission }) => {
-      if (!tugasId || !submission) return;
-      setSubmissions(prev => ({ ...prev, [tugasId]: submission }));
-    });
+    if (isLocal) {
+      socket = io();
+      socket.on('submission:updated', ({ tugasId, submission }) => {
+        if (!tugasId || !submission) return;
+        setSubmissions(prev => ({ ...prev, [tugasId]: submission }));
+      });
+      socket.on('assignment:created', (created) => {
+        if (!created?.id) return;
+        setAssignments(prev => (prev.some(a => a.id === created.id) ? prev : [...prev, created]));
+      });
+    }
 
-    socket.on('assignment:created', (created) => {
-      if (!created?.id) return;
-      setAssignments(prev => (prev.some(a => a.id === created.id) ? prev : [...prev, created]));
-    });
+    const syncInterval = setInterval(() => {
+      if (!document.hidden) fetchBootstrap();
+    }, isLocal ? 15000 : 4000);
 
     return () => {
-      socket.disconnect();
+      clearInterval(syncInterval);
+      if (socket) socket.disconnect();
     };
-  }, []);
+  }, [fetchBootstrap]);
 
   const login = useCallback(async ({ role, identifier, password }) => {
     const res = await fetch('/api/auth/login', {

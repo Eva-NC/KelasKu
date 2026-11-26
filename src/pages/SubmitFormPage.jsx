@@ -64,7 +64,7 @@ export default function SubmitFormPage() {
     const allowed = ['.pdf', '.docx', '.zip'];
     const ext = '.' + file.name.split('.').pop().toLowerCase();
     if (!allowed.includes(ext)) return `Tipe berkas tidak diizinkan. Hanya ${allowed.join(', ')}.`;
-    if (file.size > 5 * 1024 * 1024) return 'Ukuran berkas maksimal 5 MB.';
+    if (file.size > 4 * 1024 * 1024) return 'Ukuran berkas maksimal 4 MB.';
     return '';
   };
 
@@ -211,7 +211,7 @@ export default function SubmitFormPage() {
 
         <div className="form-group">
           <label className="form-label" htmlFor="berkas">
-            Berkas Tugas <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>(opsional, .pdf .docx .zip, maks 5 MB)</span>
+            Berkas Tugas <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>(opsional, .pdf .docx .zip, maks 4 MB)</span>
           </label>
           <input
             ref={fileInputRef}

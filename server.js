@@ -23,7 +23,7 @@ const ALLOWED_EXT = new Set(['.pdf', '.docx', '.zip']);
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 }, // maks 5 MB
+  limits: { fileSize: 4 * 1024 * 1024 }, // maks 4 MB (aman untuk batas body Vercel Serverless 4.5 MB)
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
     if (!ALLOWED_EXT.has(ext)) {
@@ -365,6 +365,65 @@ app.post('/api/reset', async (_req, res) => {
   }
 });
 
+// === REST API Chat (mendukung Vercel Serverless + sinkronisasi real-time) ===
+app.get('/api/chat/:kelasId', async (req, res) => {
+  try {
+    const { kelasId } = req.params;
+    const { rows } = await pool.query(
+      `SELECT id, kelas_id, nama, teks, waktu
+       FROM (
+         SELECT id, kelas_id, nama, teks, waktu
+         FROM chat_messages
+         WHERE kelas_id = $1
+         ORDER BY waktu DESC, id DESC
+         LIMIT 50
+       ) recent
+       ORDER BY waktu ASC, id ASC`,
+      [kelasId]
+    );
+    res.json(rows.map(r => ({
+      id: `msg-${r.id}`,
+      kelasId: r.kelas_id,
+      nama: r.nama,
+      teks: r.teks,
+      waktu: r.waktu instanceof Date ? r.waktu.toISOString() : r.waktu
+    })));
+  } catch (err) {
+    console.error('[API] GET /api/chat error:', err.message);
+    res.status(500).json({ message: 'Gagal memuat percakapan.' });
+  }
+});
+
+app.post('/api/chat/:kelasId', async (req, res) => {
+  try {
+    const { kelasId } = req.params;
+    const { nama, teks } = req.body || {};
+    if (!teks || !String(teks).trim() || String(teks).length > 300) {
+      return res.status(400).json({ message: 'Pesan tidak boleh kosong dan maksimal 300 karakter.' });
+    }
+
+    const { rows } = await pool.query(
+      `INSERT INTO chat_messages (kelas_id, nama, teks)
+       VALUES ($1, $2, $3)
+       RETURNING id, kelas_id, nama, teks, waktu`,
+      [kelasId, String(nama || 'Pengguna').trim(), String(teks).trim()]
+    );
+    const r = rows[0];
+    const message = {
+      id: `msg-${r.id}`,
+      kelasId: r.kelas_id,
+      nama: r.nama,
+      teks: r.teks,
+      waktu: r.waktu instanceof Date ? r.waktu.toISOString() : r.waktu
+    };
+    io.to(kelasId).emit('chat:message', message);
+    return res.status(201).json(message);
+  } catch (err) {
+    console.error('[API] POST /api/chat error:', err.message);
+    return res.status(500).json({ message: 'Gagal mengirim pesan.' });
+  }
+});
+
 // === Chat Real-Time (Socket.IO + Persistensi PostgreSQL) ===
 io.on('connection', (socket) => {
   socket.on('join', async ({ kelasId, nama }) => {
@@ -448,21 +507,26 @@ app.get('*', (_req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, async () => {
-  console.log(`KelasKu server (Node.js + React + Neon PostgreSQL) berjalan di http://localhost:${PORT}`);
-  const ok = await checkConnection();
-  if (ok) {
-    // Auto-init tabel jika database Neon masih kosong (memudahkan deploy ke Render/Railway)
-    try {
-      const checkTbl = await pool.query("SELECT to_regclass('public.users') AS tbl");
-      if (!checkTbl.rows[0]?.tbl) {
-        console.log('[PostgreSQL] Tabel belum ada — menjalankan auto-init database...');
-        await initDatabase();
+
+// Hanya jalankan server.listen saat dieksekusi langsung (bukan saat di-import oleh Vercel Serverless)
+if (require.main === module) {
+  server.listen(PORT, async () => {
+    console.log(`KelasKu server (Node.js + React + Neon PostgreSQL) berjalan di http://localhost:${PORT}`);
+    const ok = await checkConnection();
+    if (ok) {
+      try {
+        const checkTbl = await pool.query("SELECT to_regclass('public.users') AS tbl");
+        if (!checkTbl.rows[0]?.tbl) {
+          console.log('[PostgreSQL] Tabel belum ada — menjalankan auto-init database...');
+          await initDatabase();
+        }
+        const provider = process.env.DATABASE_URL?.includes('neon.tech') ? 'Neon Cloud' : (process.env.PGDATABASE || 'kelasku');
+        console.log('[PostgreSQL] Tersambung ke:', provider);
+      } catch (err) {
+        console.error('[PostgreSQL] Auto-init error:', err.message);
       }
-      const provider = process.env.DATABASE_URL?.includes('neon.tech') ? 'Neon Cloud' : (process.env.PGDATABASE || 'kelasku');
-      console.log('[PostgreSQL] Tersambung ke:', provider);
-    } catch (err) {
-      console.error('[PostgreSQL] Auto-init error:', err.message);
     }
-  }
-});
+  });
+}
+
+module.exports = app;

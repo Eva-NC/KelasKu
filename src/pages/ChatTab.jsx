@@ -1,15 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { io } from 'socket.io-client';
 import { useApp } from '../context/AppContext';
 import { Icon } from '../components/Icons';
 import { formatJam } from '../utils/format';
 
+const isLocalhost = typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname);
+
 export default function ChatTab({ kelasId }) {
-  const { user, chatName } = useApp();
+  const { user, chatName, showToast } = useApp();
   const namaChat = chatName || user?.nama || 'Adib Ilman';
 
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
+  const [sending, setSending] = useState(false);
   const [connState, setConnState] = useState('connecting');
   const [showStatus, setShowStatus] = useState(true);
   const [typingUser, setTypingUser] = useState('');
@@ -21,54 +24,83 @@ export default function ChatTab({ kelasId }) {
   const statusTimerRef = useRef(null);
   const userScrolledUpRef = useRef(false);
 
-  useEffect(() => {
-    const socket = io();
-    socketRef.current = socket;
-
-    socket.on('connect', () => {
-      setConnState('connected');
-      setShowStatus(true);
-      socket.emit('join', { kelasId, nama: namaChat });
-      clearTimeout(statusTimerRef.current);
-      statusTimerRef.current = setTimeout(() => setShowStatus(false), 1800);
-    });
-
-    socket.on('disconnect', () => {
-      setConnState('disconnected');
-      setShowStatus(true);
-    });
-
-    socket.on('connect_error', () => {
-      setConnState('disconnected');
-      setShowStatus(true);
-    });
-
-    socket.on('chat:history', (history) => {
-      setMessages(history || []);
-      userScrolledUpRef.current = false;
-      setHasNewUnread(false);
-    });
-
-    socket.on('chat:message', (msg) => {
-      setMessages(prev => (prev.some(m => m.id === msg.id) ? prev : [...prev, msg]));
-      if (userScrolledUpRef.current && msg.nama !== namaChat) {
-        setHasNewUnread(true);
+  const fetchChatHistory = useCallback(async (isInitial = false) => {
+    try {
+      const res = await fetch(`/api/chat/${encodeURIComponent(kelasId)}`);
+      if (!res.ok) throw new Error('Gagal memuat percakapan');
+      const data = await res.json();
+      setMessages(prev => {
+        if (
+          !isInitial &&
+          userScrolledUpRef.current &&
+          data.length > prev.length &&
+          data[data.length - 1]?.nama !== namaChat
+        ) {
+          setHasNewUnread(true);
+        }
+        return data;
+      });
+      if (isInitial) {
+        setConnState('connected');
+        clearTimeout(statusTimerRef.current);
+        statusTimerRef.current = setTimeout(() => setShowStatus(false), 1500);
       }
-    });
+    } catch {
+      if (isInitial) {
+        setConnState('disconnected');
+        setShowStatus(true);
+      }
+    }
+  }, [kelasId, namaChat]);
 
-    socket.on('chat:typing', ({ nama }) => {
-      if (nama === namaChat) return;
-      setTypingUser(`${nama} sedang mengetik...`);
-      clearTimeout(typingTimerRef.current);
-      typingTimerRef.current = setTimeout(() => setTypingUser(''), 3000);
-    });
+  useEffect(() => {
+    userScrolledUpRef.current = false;
+    setHasNewUnread(false);
+    setConnState('connecting');
+    setShowStatus(true);
+
+    // Muat riwayat awal dari REST API (bekerja instan baik di Vercel maupun lokal)
+    fetchChatHistory(true);
+
+    // Di lingkungan lokal, aktifkan juga Socket.IO untuk push instan & indikator mengetik
+    let socket = null;
+    if (isLocalhost) {
+      socket = io();
+      socketRef.current = socket;
+
+      socket.on('connect', () => {
+        setConnState('connected');
+        socket.emit('join', { kelasId, nama: namaChat });
+      });
+
+      socket.on('chat:message', (msg) => {
+        setMessages(prev => (prev.some(m => m.id === msg.id) ? prev : [...prev, msg]));
+        if (userScrolledUpRef.current && msg.nama !== namaChat) {
+          setHasNewUnread(true);
+        }
+      });
+
+      socket.on('chat:typing', ({ nama }) => {
+        if (nama === namaChat) return;
+        setTypingUser(`${nama} sedang mengetik...`);
+        clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = setTimeout(() => setTypingUser(''), 3000);
+      });
+    }
+
+    // Polling ringan (2.5 detik di Vercel/cloud, 8 detik fallback lokal) agar selalu real-time
+    const pollMs = isLocalhost ? 8000 : 2500;
+    const pollTimer = setInterval(() => {
+      if (!document.hidden) fetchChatHistory(false);
+    }, pollMs);
 
     return () => {
+      clearInterval(pollTimer);
       clearTimeout(typingTimerRef.current);
       clearTimeout(statusTimerRef.current);
-      socket.disconnect();
+      if (socket) socket.disconnect();
     };
-  }, [kelasId, namaChat]);
+  }, [kelasId, namaChat, fetchChatHistory]);
 
   useEffect(() => {
     if (listRef.current && !userScrolledUpRef.current) {
@@ -92,11 +124,27 @@ export default function ChatTab({ kelasId }) {
     }
   };
 
-  const sendMessage = () => {
+  const sendMessage = async () => {
     const teks = input.trim();
-    if (!teks || teks.length > 300 || !socketRef.current) return;
-    socketRef.current.emit('chat:send', { kelasId, nama: namaChat, teks });
+    if (!teks || teks.length > 300 || sending) return;
+    setSending(true);
     setInput('');
+    try {
+      const res = await fetch(`/api/chat/${encodeURIComponent(kelasId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nama: namaChat, teks })
+      });
+      if (!res.ok) throw new Error('Gagal mengirim pesan');
+      const created = await res.json();
+      setMessages(prev => (prev.some(m => m.id === created.id) ? prev : [...prev, created]));
+      userScrolledUpRef.current = false;
+    } catch (err) {
+      setInput(teks);
+      showToast(err.message || 'Gagal mengirim pesan.', 'error');
+    } finally {
+      setSending(false);
+    }
   };
 
   return (
@@ -164,7 +212,7 @@ export default function ChatTab({ kelasId }) {
         <button
           type="button"
           className="chat-send-btn"
-          disabled={!input.trim() || input.trim().length > 300}
+          disabled={!input.trim() || input.trim().length > 300 || sending}
           onClick={sendMessage}
           aria-label="Kirim pesan"
         >
