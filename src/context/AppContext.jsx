@@ -5,6 +5,23 @@ const AUTH_KEY = 'kelasku_auth_user';
 const CHAT_NAME_KEY = 'kelasku_chat_name';
 const DRAFT_PREFIX = 'kelasku_draft_';
 
+async function parseJsonSafe(res, fallbackMsg) {
+  const text = await res.text();
+  if (!text) {
+    throw new Error(res.ok ? fallbackMsg : 'Server backend tidak merespons. Pastikan server (npm start) sedang berjalan.');
+  }
+  try {
+    const data = JSON.parse(text);
+    if (!res.ok) throw new Error(data.message || fallbackMsg);
+    return data;
+  } catch (err) {
+    if (err instanceof SyntaxError) {
+      throw new Error('Respons server tidak valid. Periksa koneksi server dan database.');
+    }
+    throw err;
+  }
+}
+
 const AppContext = createContext(null);
 
 export function AppProvider({ children }) {
@@ -101,10 +118,7 @@ export function AppProvider({ children }) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ role, identifier, password })
     });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.message || 'Gagal masuk. Periksa kembali data Anda.');
-    }
+    const data = await parseJsonSafe(res, 'Gagal masuk. Periksa kembali data Anda.');
     setUser(data.user);
     setChatNameState('');
     try {
@@ -162,10 +176,7 @@ export function AppProvider({ children }) {
       method: 'POST',
       body: formData
     });
-    const saved = await res.json();
-    if (!res.ok) {
-      throw new Error(saved.message || 'Gagal menyimpan pengumpulan tugas.');
-    }
+    const saved = await parseJsonSafe(res, 'Gagal menyimpan pengumpulan tugas.');
     setSubmissions(prev => ({ ...prev, [tugasId]: saved }));
     return saved;
   }, []);
@@ -176,10 +187,7 @@ export function AppProvider({ children }) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    const created = await res.json();
-    if (!res.ok) {
-      throw new Error(created.message || 'Gagal membuat tugas baru.');
-    }
+    const created = await parseJsonSafe(res, 'Gagal membuat tugas baru.');
     setAssignments(prev => [...prev, created]);
     return created;
   }, []);
@@ -190,10 +198,7 @@ export function AppProvider({ children }) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ nilai, catatanGuru })
     });
-    const updated = await res.json();
-    if (!res.ok) {
-      throw new Error(updated.message || 'Gagal menyimpan nilai.');
-    }
+    const updated = await parseJsonSafe(res, 'Gagal menyimpan nilai.');
     setSubmissions(prev => ({ ...prev, [tugasId]: updated }));
     return updated;
   }, []);
